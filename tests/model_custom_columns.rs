@@ -1,15 +1,22 @@
 //! Model columns of application types stored as another column type with `#[derive(Cast)]`: an
-//! enum stored as an integer code, and a struct stored as text.
+//! enum stored as an integer code, and a struct stored as text, through the database, form fields,
+//! and route parameters.
 
 use crate::support::on_each_database;
 use laravel::Application;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col};
 use laravel::model::{create, model, update};
+use laravel::prelude::{Params, Router, route};
+use laravel::testing::prelude::*;
+use laravel::validation::Valid;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-/// An enum stored as an integer code instead of its name.
+/// An enum stored as an integer code instead of its name. Serde reads and writes it as its code
+/// too, so a form field and a route parameter take the code.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, laravel::Cast)]
+#[serde(try_from = "i32", into = "i32")]
 #[cast(i32)]
 pub enum Priority {
     Low,
@@ -40,8 +47,16 @@ impl From<&Priority> for i32 {
     }
 }
 
-/// A struct with several fields stored as one text value, with an error type of its own.
-#[derive(Clone, Debug, PartialEq, Serialize, laravel::Cast)]
+impl From<Priority> for i32 {
+    fn from(priority: Priority) -> Self {
+        Self::from(&priority)
+    }
+}
+
+/// A struct with several fields stored as one text value, with an error type of its own. Serde
+/// reads and writes it as that text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, laravel::Cast)]
+#[serde(try_from = "String", into = "String")]
 #[cast(String)]
 pub struct EmailAddress {
     pub local: String,
@@ -79,6 +94,12 @@ impl From<&EmailAddress> for String {
     }
 }
 
+impl From<EmailAddress> for String {
+    fn from(address: EmailAddress) -> Self {
+        Self::from(&address)
+    }
+}
+
 #[model]
 pub struct Task {
     pub id: i64,
@@ -96,10 +117,6 @@ const _: fn() = || {
     ordered::<Option<Priority>>();
 };
 
-fn email(address: &str) -> EmailAddress {
-    EmailAddress::try_from(address.to_owned()).unwrap()
-}
-
 fn app(connection: ConnectionConfig) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -107,21 +124,35 @@ fn app(connection: ConnectionConfig) -> Application {
             config.database.default = "app".into();
             config.database.add_connection("app", connection);
         })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.post("/tasks", store_task);
+                route.get("/tasks/priority/{priority}", tasks_by_priority);
+            });
+        })
         .create()
+}
+
+async fn create_table() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("tasks", |table| {
+            table.id();
+            table.string("title");
+            table.integer("priority");
+            table.string("owner");
+            table.string("reviewer").nullable();
+        })
+        .await
+}
+
+fn email(address: &str) -> EmailAddress {
+    EmailAddress::try_from(address.to_owned()).unwrap()
 }
 
 async fn cast_columns_read_write_and_filter(app: Application) -> laravel::Result<()> {
     app.scope(async || -> laravel::Result<()> {
-        db::default_connection()?
-            .schema()
-            .create("tasks", |table| {
-                table.id();
-                table.string("title");
-                table.integer("priority");
-                table.string("owner");
-                table.string("reviewer").nullable();
-            })
-            .await?;
+        create_table().await?;
 
         let taylor = email("taylor@laravel.com");
         let jess = email("jess@example.com");
@@ -211,13 +242,10 @@ async fn cast_columns_read_write_and_filter(app: Application) -> laravel::Result
         assert_eq!(row.try_get::<EmailAddress>("owner")?, jess);
         assert_eq!(row.try_get::<Priority>("priority")?, Priority::Low);
 
-        // Serialization uses the type's own `Serialize`.
+        // Serialization uses the type's own `Serialize`, here the stored value.
         let json = serde_json::to_value(&found)?;
-        assert_eq!(json["priority"], serde_json::json!("Normal"));
-        assert_eq!(
-            json["owner"],
-            serde_json::json!({ "local": "taylor", "domain": "laravel.com" })
-        );
+        assert_eq!(json["priority"], json!(2));
+        assert_eq!(json["owner"], json!("taylor@laravel.com"));
 
         // A stored value `TryFrom` rejects fails the read with the conversion's error.
         db::query!("INSERT INTO tasks (title, priority, owner) VALUES ('Unknown priority', 9, 'jess@example.com')")
@@ -247,6 +275,95 @@ async fn cast_columns_read_write_and_filter(app: Application) -> laravel::Result
     .await
 }
 
+#[laravel::input(fills = Task)]
+#[validate(anyone)]
+pub struct NewTask {
+    pub title: String,
+    #[validate(min_value(2))]
+    pub priority: Priority,
+    #[validate(unique(Task::owner), ends_with("@laravel.com"))]
+    pub owner: EmailAddress,
+    pub reviewer: Option<EmailAddress>,
+}
+
+async fn store_task(Valid(input): Valid<NewTask>) -> laravel::Result<laravel::http::Json<Task>> {
+    Ok(laravel::http::Json(Task::create().fill(input).await?))
+}
+
+async fn tasks_by_priority(Params(priority): Params<Priority>) -> laravel::Result<String> {
+    let titles: Vec<String> = Task::query()
+        .filter(Task::priority.eq(priority))
+        .pluck(Task::title)
+        .await?;
+    Ok(titles.join(","))
+}
+
+async fn cast_types_are_form_fields_and_route_parameters(app: Application) -> laravel::Result<()> {
+    app.scope(async || -> laravel::Result<()> {
+        create_table().await?;
+
+        // A route parameter is written as the stored value.
+        assert_eq!(
+            route!(tasks_by_priority, Priority::Urgent)?,
+            "http://localhost/tasks/priority/3"
+        );
+
+        Ok(())
+    })
+    .await?;
+
+    let task = |priority: serde_json::Value, owner: &str| json!({ "title": "Deploy", "priority": priority, "owner": owner, "reviewer": null });
+
+    // The field reads through `TryFrom`, fills the model, and rules see the stored value.
+    app.post("/tasks")
+        .json(task(json!(3), "taylor@laravel.com"))
+        .await
+        .assert_ok()
+        .assert_json_path("priority", 3)
+        .assert_json_path("owner", "taylor@laravel.com");
+    app.post("/tasks")
+        .json(task(json!(3), "taylor@laravel.com"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors", json!({ "owner": ["The owner has already been taken."] }));
+    app.post("/tasks")
+        .json(task(json!(1), "abigail@laravel.com"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors",
+            json!({ "priority": ["The priority field must be at least 2."] }),
+        );
+    app.post("/tasks")
+        .json(task(json!(2), "jess@example.com"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors",
+            json!({ "owner": ["The owner field must end with one of the following: @laravel.com."] }),
+        );
+
+    // An input `TryFrom` rejects fails validation for its field.
+    app.post("/tasks")
+        .json(task(json!(9), "abigail@laravel.com"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors", json!({ "priority": ["The priority field is invalid."] }));
+    app.post("/tasks")
+        .json(task(json!(2), "nobody"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors", json!({ "owner": ["The owner field is invalid."] }));
+
+    // A route parameter reads the stored value through `TryFrom`; one it rejects is a 404.
+    app.get("/tasks/priority/3").await.assert_ok().assert_see("Deploy");
+    app.get("/tasks/priority/1").await.assert_ok().assert_dont_see("Deploy");
+    app.get("/tasks/priority/9").await.assert_not_found();
+
+    Ok(())
+}
+
 on_each_database! {
     cast_columns_read_write_and_filter => "laravel_cast_columns",
+    cast_types_are_form_fields_and_route_parameters => "laravel_cast_requests",
 }

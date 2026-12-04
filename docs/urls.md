@@ -141,6 +141,8 @@ impl RouteParam for Category {
 let url = route!(articles::by_category, Category::Engineering)?;
 ```
 
+A type that derives `Cast`, such as one of your [custom column types](models.md#custom-column-types), doesn't need this: Laravel writes its stored value into the URL. Deserialize it from the stored type with Serde's `try_from`, and `Params` reads it back from the same value.
+
 <a name="urls-for-paths"></a>
 ## URLs for paths
 

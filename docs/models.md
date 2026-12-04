@@ -474,7 +474,22 @@ What the column supports beyond equality follows the stored type, since the data
 
 Because Laravel runs `TryFrom` on every value it reads, a stored value your type rejects fails the query with the conversion's error instead of producing a wrong value. The error type of `TryFrom` may be `laravel::Error`, or any error type that converts into it, which every `std::error::Error + Send + Sync + 'static` type does. When serializing a model, Laravel uses your type's own `Serialize` implementation, not the stored value.
 
-A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, form fields, or route parameters. When your type wraps a single value and needs those, derive [`Newtype`](database.md#mapping-rows-to-structs) instead.
+Your type may also be a [form field](validation.md#custom-type-fields) or a [route parameter](routing.md#route-parameters). Both read it through its `Deserialize`, so deserialize it from the stored type with Serde's `try_from`, and the field accepts the same input as the column stores:
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Cast)]
+#[serde(try_from = "i32", into = "i32")]
+#[cast(i32)]
+pub enum Priority {
+    Low,
+    Normal,
+    Urgent,
+}
+```
+
+Serde's `into` also serializes the type as its stored value, and needs `From<Priority> for i32` next to `From<&Priority>`. Leave it out to serialize the type with its own shape.
+
+A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, or `#[transform(..)]`. When your type wraps a single value and needs those, derive [`Newtype`](database.md#mapping-rows-to-structs) instead.
 
 For the common cases, Laravel has a more specific derive: [`Enum`](#enum-columns) for enums stored by name, [`db::Json`](#json-columns) for structured values in a JSON column, [`Newtype`](database.md#mapping-rows-to-structs) for a struct with a single field stored as that field, and [`db::Embed`](#values-over-several-columns) for values over several columns.
 

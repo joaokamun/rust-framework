@@ -7,6 +7,7 @@
     - [Optional fields](#optional-fields)
     - [Fields a request may leave out](#fields-a-request-may-leave-out)
     - [Enum and ID fields](#enum-and-id-fields)
+    - [Custom type fields](#custom-type-fields)
     - [Transforming input fields](#transforming-input-fields)
     - [Stopping on a field's first failure](#bail)
     - [Validation responses](#validation-responses)
@@ -214,6 +215,34 @@ pub struct StorePost {
     category_id: CategoryId,
 }
 ```
+
+<a name="custom-type-fields"></a>
+### Custom type fields
+
+A field may also be one of your own [custom column types](models.md#custom-column-types), which derive `Cast` and convert to and from a stored type. Deserialize the type from its stored type with Serde's `try_from`, and the field accepts the same input as the column stores. An input your `TryFrom` rejects fails validation for that field:
+
+```rust
+use laravel::prelude::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Cast)]
+#[serde(try_from = "i32", into = "i32")]
+#[cast(i32)]
+pub enum Priority {
+    Low,
+    Normal,
+    Urgent,
+}
+
+#[laravel::input]
+pub struct StoreTask {
+    #[validate(required, max_length(255))]
+    title: String,
+    #[validate(min_value(2))]
+    priority: Priority,
+}
+```
+
+Rules see the value your type stores, so `min_value(2)` above checks the priority's code, and `unique` compares against the column as the database stores it. `#[transform(..)]` doesn't apply to `Cast` fields.
 
 <a name="transforming-input-fields"></a>
 ### Transforming input fields

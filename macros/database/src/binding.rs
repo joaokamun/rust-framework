@@ -396,5 +396,22 @@ pub(crate) fn expand_cast(input: DeriveInput) -> syn::Result<TokenStream> {
             type Value = #name;
         }
         }
+        impl ::laravel::validation::__private::Project for #name
+        where
+            for<'__laravel> #stored: ::laravel::validation::__private::Project,
+        {
+            fn project<'__laravel_a>(
+                &'__laravel_a self,
+                _: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                ctx: &::laravel::validation::__private::ProjectContext,
+            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
+                ::laravel::validation::__private::project_cast::<#name, #stored>(self, ctx)
+            }
+        }
+        impl ::laravel::url::RouteParam for #name where for<'__laravel> #stored: ::laravel::url::RouteParam {
+            fn to_route_param(&self) -> ::std::string::String {
+                ::laravel::url::RouteParam::to_route_param(&<#stored as ::core::convert::From<&#name>>::from(self))
+            }
+        }
     })
 }

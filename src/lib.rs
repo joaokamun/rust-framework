@@ -412,8 +412,14 @@ pub use laravel_rust_database_macros::Newtype;
 /// The error type of `TryFrom` must convert into [`Error`], as `Error` itself and any
 /// `std::error::Error + Send + Sync + 'static` type do.
 ///
-/// A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, form
-/// fields, or route parameters. Derive [`Newtype`] for a single-field struct that needs them.
+/// A form field or a route parameter of the type reads through its `Deserialize`. Deserialize it
+/// from the stored type with `#[serde(try_from = "i32")]`, so it accepts the same input as the
+/// stored type and an input `TryFrom` rejects fails validation, or gets a `404` as a route
+/// parameter. Validation rules see the stored value, so `min_value(2)` checks the code, and
+/// `route!` writes the stored value into the URL.
+///
+/// A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, or
+/// `#[transform(..)]`. Derive [`Newtype`] for a single-field struct that needs them.
 ///
 /// A type without `#[cast(..)]` is a compile error, as is a generic type:
 ///

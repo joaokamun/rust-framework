@@ -1070,7 +1070,8 @@ impl Hash for Decoded<'_> {
 /// booleans, numbers, `Decimal`, dates and times, `Uuid`, `Ulid`, IP addresses, `Password`,
 /// `UploadedFile`, `serde_json::Value` and `Map`, `Option`, `Sometimes`, `Box`, `Vec`, sets, maps, and
 /// derived input structs. `#[derive(Enum)]` and `#[derive(Newtype)]` implement it for an
-/// application's own enums and one-field structs.
+/// application's own enums and one-field structs, and `#[derive(Cast)]` for a type stored as
+/// another type.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a field of a validated struct",
     label = "`{Self}` isn't a form field type",
@@ -1660,6 +1661,56 @@ pub fn project_enum<T: serde::Serialize>(value: &T) -> Decoded<'static> {
     match serde_json::to_value(value) {
         Ok(Value::String(name)) => Decoded::String(name),
         _ => Decoded::Missing,
+    }
+}
+
+/// Projects a `Cast` type as the value it stores, `S::from(value)`, so rules see what the database
+/// stores. Stored types are column types, which project to values that don't borrow the
+/// projected one; a borrowing projection, such as a nested struct, is `Missing`.
+pub fn project_cast<T, S>(value: &T, ctx: &ProjectContext) -> Decoded<'static>
+where
+    S: for<'a> From<&'a T> + Project,
+{
+    owned(S::from(value).project(None, ctx))
+}
+
+fn owned(decoded: Decoded<'_>) -> Decoded<'static> {
+    match decoded {
+        Decoded::Null => Decoded::Null,
+        Decoded::Bool(value) => Decoded::Bool(value),
+        Decoded::Int(value) => Decoded::Int(value),
+        Decoded::UInt(value) => Decoded::UInt(value),
+        Decoded::F32(value) => Decoded::F32(value),
+        Decoded::F64(value) => Decoded::F64(value),
+        Decoded::Decimal(value) => Decoded::Decimal(value),
+        Decoded::String(value) => Decoded::String(value),
+        Decoded::Uuid(value) => Decoded::Uuid(value),
+        Decoded::Ulid(value) => Decoded::Ulid(value),
+        Decoded::Ip(value) => Decoded::Ip(value),
+        Decoded::Timestamp(value) => Decoded::Timestamp(value),
+        Decoded::Date(value) => Decoded::Date(value),
+        Decoded::DateTime(value) => Decoded::DateTime(value),
+        Decoded::Time(value) => Decoded::Time(value),
+        Decoded::ZonedDateTime(value) => Decoded::ZonedDateTime(value),
+        Decoded::SignedDuration(value) => Decoded::SignedDuration(value),
+        Decoded::Duration(value) => Decoded::Duration(value),
+        Decoded::File(value) => Decoded::File(value),
+        Decoded::Json(value) => Decoded::Json(value),
+        Decoded::List(items) => Decoded::List(items.into_iter().map(owned).collect()),
+        Decoded::Set(set) => Decoded::Set(DecodedSet {
+            len: set.len,
+            items: set.items.into_iter().map(owned).collect(),
+        }),
+        Decoded::Map(map) => Decoded::Map(DecodedMap {
+            len: map.len,
+            entries: map
+                .entries
+                .into_iter()
+                .map(|(key, name, value)| (key, owned(name), owned(value)))
+                .collect(),
+            has_colliding_keys: map.has_colliding_keys,
+        }),
+        Decoded::Missing | Decoded::Struct(_) | Decoded::Raw(_) => Decoded::Missing,
     }
 }
 

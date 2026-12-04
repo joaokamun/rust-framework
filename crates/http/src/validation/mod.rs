@@ -116,8 +116,8 @@ pub mod __private {
     pub use serde;
 
     pub use super::decoded::{
-        Decoded, DecodedStructBuilder, Project, ProjectContext, TextTransform, TransformText, project_confirm,
-        project_confirm_transformed, project_enum, project_json,
+        Decoded, DecodedStructBuilder, Project, ProjectContext, TextTransform, TransformText, project_cast,
+        project_confirm, project_confirm_transformed, project_enum, project_json,
     };
 
     /// A `contains(..)` argument, as a [`RuleValue`](super::RuleValue)...
